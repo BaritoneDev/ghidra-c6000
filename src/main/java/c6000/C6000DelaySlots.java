@@ -77,10 +77,20 @@ public final class C6000DelaySlots {
                 neighbourhood(program, changes.addresses()) : null;
             pass.incremental = region != null;
             List<Repair> result = recoverWindows(program, monitor, log, region);
-            if (region != null) UNCONFIRMED.add(program);
-            if (region != null && result.isEmpty() && EAGER_CONFIRM) {
-                pass.incremental = false;
-                result = recoverWindows(program, monitor, log, null);
+            if (region != null) {
+                UNCONFIRMED.add(program);
+                if (VERIFY) {
+                    // Shadow mode: a full pass right after; what it repairs, the incremental pass missed.
+                    List<Repair> missed = recoverWindows(program, monitor, log, null);
+                    pass.missed = missed.size();
+                    if (!missed.isEmpty()) warnMissed(program, "a full pass right after an incremental one", missed);
+                    result.addAll(missed);
+                }
+                else if (result.isEmpty() && EAGER_CONFIRM) {
+                    pass.incremental = false;
+                    result = recoverWindows(program, monitor, log, null);
+                }
+                else C6000DelayWindowConfirmation.queue(program);
             }
             if (region == null && result.isEmpty()) UNCONFIRMED.remove(program);
             describe(program, pass, changes, result);
@@ -122,9 +132,9 @@ public final class C6000DelaySlots {
     }
 
     /**
-     * When to check every branch again after incremental passes. By default once, when analysis ends
-     * ({@link #confirm}); -Dc6000.delayWindows.confirm=eager does it whenever an incremental pass repairs
-     * nothing, so the windows settle on a full pass mid-analysis, as before. On a slice of our cl6x-compiled image
+     * When to check every branch again after incremental passes. By default once nothing else is left to
+     * analyze ({@link #confirm}, queued behind every analyzer); -Dc6000.delayWindows.confirm=eager does it
+     * whenever an incremental pass repairs nothing. On a slice of our cl6x-compiled image
      * none of 32 such eager full passes found a repair the incremental passes had missed, and they were
      * 61% of the time recovery took.
      */
@@ -136,9 +146,11 @@ public final class C6000DelaySlots {
         Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     /**
-     * When analysis ends: check every branch once if incremental passes ran since a full pass last
-     * settled. What this repairs, the incremental passes missed; it is logged, and the pass event says so,
-     * because analyzers that would have reacted mid-analysis do not run again.
+     * The confirming full pass (C6000DelayWindowConfirmation, queued behind every analyzer): check every
+     * branch once if incremental passes ran since a full pass last found nothing to repair. What this
+     * repairs, the incremental passes missed: it is applied, which wakes the analyzers that react to it,
+     * and logged with the pass event's missed count, so a gap in the incremental rule shows. Also run from
+     * RegisterBranchAnalyzer.analysisEnded, for passes made outside auto-analysis.
      */
     public static void confirm(Program program, TaskMonitor monitor, MessageLog log) throws Exception {
         if (!UNCONFIRMED.remove(program)) return;
@@ -152,11 +164,23 @@ public final class C6000DelaySlots {
             PASS.set(new int[3]);
             List<Repair> result = recoverWindows(program, monitor, log, null);
             describe(program, pass, changes, result);
+            pass.missed = result.size();
             if (!result.isEmpty()) {
-                StringBuilder missed = new StringBuilder();
-                for (Repair repair : result) if (missed.length() < 1000) missed.append(repair.branch()).append(' ');
-                Msg.warn(C6000DelaySlots.class, "C6000 Delay Slots> the end-of-analysis full pass repaired " +
-                    result.size() + " window(s) the incremental passes had missed: " + missed);
+                warnMissed(program, "the confirming full pass", result);
+                // A repair re-lays its window with a bare Disassembler, which no analyzer hears of (see
+                // announce). Mid-analysis, later passes picked up what followed from it; here nothing
+                // else may be left to run. Announce the windows so the instruction analyzers, this
+                // recovery among them, run on them, and confirm again once they are done.
+                AddressSet repaired = new AddressSet();
+                var factory = program.getAddressFactory();
+                for (Repair repair : result) {
+                    Address branch = factory.getAddress(repair.branch()), end = factory.getAddress(repair.end());
+                    if (branch == null) continue;
+                    repaired.add(branch, end == null || end.compareTo(branch) < 0 ? branch : end);
+                }
+                announce(program, repaired);
+                UNCONFIRMED.add(program);
+                C6000DelayWindowConfirmation.queue(program);
             }
             if (result.isEmpty() && program.getModificationNumber() == before) SETTLED.put(program, before);
             else SETTLED.remove(program);
@@ -165,6 +189,16 @@ public final class C6000DelaySlots {
             program.endTransaction(transaction, true);
             pass.commit();
         }
+    }
+
+    /** -Dc6000.delayWindows.verify=true: shadow mode for testing, a full pass after every incremental pass. */
+    private static final boolean VERIFY = Boolean.getBoolean("c6000.delayWindows.verify");
+
+    private static void warnMissed(Program program, String by, List<Repair> missed) {
+        StringBuilder at = new StringBuilder();
+        for (Repair repair : missed) if (at.length() < 1000) at.append(repair.branch()).append(' ');
+        Msg.warn(C6000DelaySlots.class, "C6000 Delay Slots> " + by + " repaired " + missed.size() +
+            " window(s) incremental recovery missed in " + program.getName() + ": " + at);
     }
 
     /** Incremental recovery; -Dc6000.delayWindows.incremental=false makes every pass a full one again. */

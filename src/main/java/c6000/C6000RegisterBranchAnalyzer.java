@@ -189,7 +189,10 @@ public class C6000RegisterBranchAnalyzer extends AbstractAnalyzer {
 		}
 	}
 
-	/** Check every delay window once more after incremental recovery passes (C6000DelaySlots.confirm). */
+	/**
+	 * Confirm incremental delay-window recovery if the queued confirmation did not run (a pass made
+	 * outside auto-analysis); otherwise there is nothing left to confirm.
+	 */
 	@Override
 	public void analysisEnded(Program program) {
 		try {
