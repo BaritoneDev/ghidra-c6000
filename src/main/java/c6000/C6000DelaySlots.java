@@ -60,10 +60,18 @@ public final class C6000DelaySlots {
     public static List<Repair> recover(Program program, TaskMonitor monitor, MessageLog log)
             throws Exception {
         int transaction = program.startTransaction("Recover C6000 delay windows");
+        var changes = C6000ChangeTracker.of(program).take(program);
+        var pass = new C6000DelayWindowPassEvent();
+        pass.begin();
         try {
             long before = program.getModificationNumber();
-            if (Long.valueOf(before).equals(SETTLED.get(program))) return new ArrayList<>();
+            if (Long.valueOf(before).equals(SETTLED.get(program))) {
+                pass.skipped = true;
+                return new ArrayList<>();
+            }
+            PASS.set(new int[3]);
             List<Repair> result = recoverWindows(program, monitor, log);
+            describe(program, pass, changes, result);
             if (result.isEmpty() && program.getModificationNumber() == before) SETTLED.put(program, before);
             else SETTLED.remove(program);
             // A disassembler poll stops quietly: report its cancel.
@@ -73,7 +81,41 @@ public final class C6000DelaySlots {
         finally {
             // Aborting a nested transaction aborts all of auto-analysis; a failed window is put back instead.
             program.endTransaction(transaction, true);
+            pass.commit();
         }
+    }
+
+    /** Jumps checked, branches checked and jumps continued by the current pass, for its event. */
+    private static final ThreadLocal<int[]> PASS = ThreadLocal.withInitial(() -> new int[3]);
+
+    /** Fill the pass event: what was checked, and whether each repair lay near a change since the last pass. */
+    private static void describe(Program program, C6000DelayWindowPassEvent pass, C6000ChangeTracker.Changes changes,
+            List<Repair> result) {
+        if (!pass.isEnabled()) return;
+        int[] stats = PASS.get();
+        pass.instructions = (int) program.getListing().getNumInstructions();
+        pass.jumps = stats[0];
+        pass.candidates = stats[1];
+        pass.preempted = stats[2];
+        pass.repairs = result.size();
+        pass.changedAddresses = changes.addresses().getNumAddresses();
+        pass.changedRanges = changes.addresses().getNumAddressRanges();
+        pass.unplaced = changes.unplaced();
+        StringBuilder far = new StringBuilder();
+        var factory = program.getAddressFactory();
+        for (Repair repair : result) {
+            Address branch = factory.getAddress(repair.branch()), end = factory.getAddress(repair.end());
+            if (branch == null) continue;
+            if (end == null || end.compareTo(branch) < 0) end = branch;
+            Address lo = branch.getNewAddress(Math.max(branch.getAddressSpace().getMinAddress().getOffset(), branch.getOffset() - 256));
+            Address hi = end.addWrap(64);
+            if (changes.fresh() || changes.addresses().intersects(lo, hi)) pass.near++;
+            else {
+                pass.far++;
+                if (far.length() < 2000) far.append(branch).append(' ');
+            }
+        }
+        pass.farRepairs = far.toString();
     }
 
     private static List<Repair> recoverWindows(Program program, TaskMonitor monitor, MessageLog log)
@@ -81,6 +123,7 @@ public final class C6000DelaySlots {
         Map<Address, C6000CallAnalyzer.Preemption> cuts = new HashMap<>();
         List<Repair> result = new ArrayList<>();
         int preempted = neutralise(program, cuts, result, monitor);
+        PASS.get()[2] = preempted;
         if (preempted > 0) log.appendMsg("C6000 Delay Slots", "continued " + preempted + " preempted jump(s)");
         List<Address> candidates = new ArrayList<>(), stale = new ArrayList<>(), uncut = new ArrayList<>();
         var it = program.getListing().getInstructions(true);
@@ -115,6 +158,7 @@ public final class C6000DelaySlots {
             candidates.add(ins.getAddress());
         }
         for (Address at : stale) result.add(release(program, program.getListing().getInstructionAt(at)));
+        PASS.get()[1] = candidates.size();
         Reader reader = new Reader(program, cuts);
         for (Address at : candidates) {
             monitor.checkCancelled();
@@ -479,6 +523,7 @@ public final class C6000DelaySlots {
             var ins = it.next();
             if (C6000CallAnalyzer.Walker.displacementJump(ins)) jumps.add(ins.getAddress());
         }
+        PASS.get()[0] = jumps.size();
         Disassembler disassembler = null;
         int count = 0;
         for (Address at : jumps) {
