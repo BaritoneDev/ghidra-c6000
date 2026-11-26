@@ -27,6 +27,13 @@ final class C6000ChangeTracker implements DomainObjectListener {
 		Collections.synchronizedMap(new WeakHashMap<>());
 
 	private AddressSet changed = new AddressSet();
+
+	/**
+	 * Each function's body as last seen. A body change names the function by its entry; a proof that asked
+	 * which function contains an address far from the entry depended on the body itself, old and new.
+	 */
+	private final Map<Address, AddressSet> bodies = new HashMap<>();
+	private java.lang.ref.WeakReference<Program> program = new java.lang.ref.WeakReference<>(null);
 	private int unplaced;
 	private boolean fresh = true;
 
@@ -36,6 +43,9 @@ final class C6000ChangeTracker implements DomainObjectListener {
 			C6000ChangeTracker tracker = TRACKERS.get(program);
 			if (tracker == null) {
 				tracker = new C6000ChangeTracker();
+				tracker.program = new java.lang.ref.WeakReference<>(program);
+				for (Function f : program.getFunctionManager().getFunctions(true))
+					tracker.bodies.put(f.getEntryPoint(), new AddressSet(f.getBody()));
 				program.addListener(tracker);
 				TRACKERS.put(program, tracker);
 			}
@@ -67,17 +77,49 @@ final class C6000ChangeTracker implements DomainObjectListener {
 				continue;
 			}
 			boolean placed = add(change.getStart(), change.getEnd());
-			for (Object value : new Object[] { change.getOldValue(), change.getNewValue() }) {
+			for (Object value : new Object[] { change.getObject(), change.getOldValue(), change.getNewValue() }) {
 				if (value instanceof Reference r) placed |= add(r.getFromAddress(), null) | add(r.getToAddress(), null);
-				else if (value instanceof Function f) {
-					placed |= add(f.getEntryPoint(), null);
-					for (AddressRange range : f.getBody()) placed |= add(range.getMinAddress(), range.getMaxAddress());
-				}
+				else if (value instanceof Function f) placed |= function(f);
 				else if (value instanceof CodeUnit unit) placed |= add(unit.getMinAddress(), unit.getMaxAddress());
+				else if (value instanceof ghidra.program.model.symbol.Symbol symbol) placed |= add(symbol.getAddress(), null);
 				else if (value instanceof Address a) placed |= add(a, null);
+				else if (value instanceof AddressSetView set) for (AddressRange range : set) placed |= add(range.getMinAddress(), range.getMaxAddress());
+			}
+			// A function event names the entry; the body it had and has now changed with it.
+			if (change.getStart() != null && bodies.containsKey(change.getStart()) &&
+				!(change.getObject() instanceof Function)) {
+				var f = getFunctionAt(change);
+				if (f != null) placed |= function(f);
 			}
 			if (!placed) unplaced++;
 		}
+	}
+
+	/** The function whose entry {@code change} names; the program is held weakly, like the tracker map holds it. */
+	private Function getFunctionAt(ProgramChangeRecord change) {
+		Program p = program.get();
+		return p == null || p.isClosed() ? null : p.getFunctionManager().getFunctionAt(change.getStart());
+	}
+
+	/** A function changed: its old body (as last seen), its current body and its entry. */
+	private boolean function(Function f) {
+		Address entry = f.getEntryPoint();
+		boolean placed = add(entry, null);
+		AddressSet old = bodies.get(entry);
+		if (old != null) for (AddressRange range : old) placed |= add(range.getMinAddress(), range.getMaxAddress());
+		AddressSet now;
+		try {
+			now = f.isDeleted() ? null : new AddressSet(f.getBody());
+		}
+		catch (RuntimeException e) {
+			now = null;
+		}
+		if (now == null) bodies.remove(entry);
+		else {
+			bodies.put(entry, now);
+			for (AddressRange range : now) placed |= add(range.getMinAddress(), range.getMaxAddress());
+		}
+		return placed;
 	}
 
 	private boolean add(Address start, Address end) {
