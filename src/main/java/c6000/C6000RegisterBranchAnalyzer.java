@@ -188,4 +188,16 @@ public class C6000RegisterBranchAnalyzer extends AbstractAnalyzer {
 			}
 		}
 	}
+
+	/** Check every delay window once more after incremental recovery passes (C6000DelaySlots.confirm). */
+	@Override
+	public void analysisEnded(Program program) {
+		try {
+			C6000DelaySlots.confirm(program, TaskMonitor.DUMMY, new MessageLog());
+		}
+		catch (Exception e) {
+			Msg.error(this, "C6000 delay-window confirmation failed", e);
+		}
+		super.analysisEnded(program);
+	}
 }

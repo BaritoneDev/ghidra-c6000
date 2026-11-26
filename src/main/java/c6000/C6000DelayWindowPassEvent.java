@@ -24,6 +24,9 @@ final class C6000DelayWindowPassEvent extends Event {
 	@Label("Incremental")
 	boolean incremental;
 
+	@Label("End-of-analysis check")
+	boolean atEnd;
+
 	@Label("Instructions in program")
 	int instructions;
 

@@ -71,16 +71,18 @@ public final class C6000DelaySlots {
             }
             PASS.set(new int[3]);
             // Re-prove only what the changes since the last pass can have affected; a full pass on the first
-            // call, after a change that names no address, and whenever that finds nothing to repair, so the
-            // windows only settle on a pass that checked every branch, as before.
+            // call and after a change that names no address, and one more when analysis ends (confirm), so
+            // the windows only settle on a pass that checked every branch.
             AddressSetView region = INCREMENTAL && !changes.fresh() && changes.unplaced() == 0 ?
                 neighbourhood(program, changes.addresses()) : null;
             pass.incremental = region != null;
             List<Repair> result = recoverWindows(program, monitor, log, region);
-            if (region != null && result.isEmpty()) {
+            if (region != null) UNCONFIRMED.add(program);
+            if (region != null && result.isEmpty() && EAGER_CONFIRM) {
                 pass.incremental = false;
                 result = recoverWindows(program, monitor, log, null);
             }
+            if (region == null && result.isEmpty()) UNCONFIRMED.remove(program);
             describe(program, pass, changes, result);
             if (result.isEmpty() && program.getModificationNumber() == before) SETTLED.put(program, before);
             else SETTLED.remove(program);
@@ -117,6 +119,52 @@ public final class C6000DelaySlots {
         if (ins != null) for (Reference r : program.getReferenceManager().getReferencesTo(branch))
             if (changed.contains(r.getFromAddress())) { why.append(",refFromChange"); break; }
         return why.append(']').toString();
+    }
+
+    /**
+     * When to check every branch again after incremental passes. By default once, when analysis ends
+     * ({@link #confirm}); -Dc6000.delayWindows.confirm=eager does it whenever an incremental pass repairs
+     * nothing, so the windows settle on a full pass mid-analysis, as before. On a slice of our cl6x-compiled image
+     * none of 32 such eager full passes found a repair the incremental passes had missed, and they were
+     * 61% of the time recovery took.
+     */
+    private static final boolean EAGER_CONFIRM =
+        "eager".equalsIgnoreCase(System.getProperty("c6000.delayWindows.confirm"));
+
+    /** Programs with an incremental pass since a full pass last found nothing to repair. */
+    private static final Set<Program> UNCONFIRMED =
+        Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+
+    /**
+     * When analysis ends: check every branch once if incremental passes ran since a full pass last
+     * settled. What this repairs, the incremental passes missed; it is logged, and the pass event says so,
+     * because analyzers that would have reacted mid-analysis do not run again.
+     */
+    public static void confirm(Program program, TaskMonitor monitor, MessageLog log) throws Exception {
+        if (!UNCONFIRMED.remove(program)) return;
+        int transaction = program.startTransaction("Confirm C6000 delay windows");
+        var changes = C6000ChangeTracker.of(program).take(program);
+        var pass = new C6000DelayWindowPassEvent();
+        pass.atEnd = true;
+        pass.begin();
+        try {
+            long before = program.getModificationNumber();
+            PASS.set(new int[3]);
+            List<Repair> result = recoverWindows(program, monitor, log, null);
+            describe(program, pass, changes, result);
+            if (!result.isEmpty()) {
+                StringBuilder missed = new StringBuilder();
+                for (Repair repair : result) if (missed.length() < 1000) missed.append(repair.branch()).append(' ');
+                Msg.warn(C6000DelaySlots.class, "C6000 Delay Slots> the end-of-analysis full pass repaired " +
+                    result.size() + " window(s) the incremental passes had missed: " + missed);
+            }
+            if (result.isEmpty() && program.getModificationNumber() == before) SETTLED.put(program, before);
+            else SETTLED.remove(program);
+        }
+        finally {
+            program.endTransaction(transaction, true);
+            pass.commit();
+        }
     }
 
     /** Incremental recovery; -Dc6000.delayWindows.incremental=false makes every pass a full one again. */
