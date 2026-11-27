@@ -83,7 +83,8 @@ public final class C6000DelaySlots {
                     // Shadow mode: a full pass right after; what it repairs, the incremental pass missed.
                     List<Repair> missed = recoverWindows(program, monitor, log, Selection.all(program));
                     pass.missed = missed.size();
-                    if (!missed.isEmpty()) warnMissed(program, "a full pass right after an incremental one", missed);
+                    if (!missed.isEmpty()) warnWindows(program, "a full pass right after an incremental one repaired " +
+                        missed.size() + " window(s) incremental recovery missed", missed);
                     result.addAll(missed);
                 }
                 else if (result.isEmpty() && EAGER_CONFIRM) {
@@ -166,7 +167,11 @@ public final class C6000DelaySlots {
             describe(program, pass, changes, result);
             pass.missed = result.size();
             if (!result.isEmpty()) {
-                warnMissed(program, "the confirming full pass", result);
+                // Not a miss of incremental selection: shadow mode, a full pass after every incremental
+                // one, finds nothing on the whole image. These are windows a later change undid after
+                // the last pass, typically a body fix-up that dropped a call's delay slots from its owner.
+                warnWindows(program, "the confirming full pass at the end of analysis laid " + result.size() +
+                    " window(s) again that changes after the last pass had undone", result);
                 // A repair re-lays its window with a bare Disassembler, which no analyzer hears of (see
                 // announce). Mid-analysis, later passes picked up what followed from it; here nothing
                 // else may be left to run. Announce the windows so the instruction analyzers, this
@@ -194,11 +199,10 @@ public final class C6000DelaySlots {
     /** -Dc6000.delayWindows.verify=true: shadow mode for testing, a full pass after every incremental pass. */
     private static final boolean VERIFY = Boolean.getBoolean("c6000.delayWindows.verify");
 
-    private static void warnMissed(Program program, String by, List<Repair> missed) {
+    private static void warnWindows(Program program, String what, List<Repair> windows) {
         StringBuilder at = new StringBuilder();
-        for (Repair repair : missed) if (at.length() < 1000) at.append(repair.branch()).append(' ');
-        Msg.warn(C6000DelaySlots.class, "C6000 Delay Slots> " + by + " repaired " + missed.size() +
-            " window(s) incremental recovery missed in " + program.getName() + ": " + at);
+        for (Repair repair : windows) if (at.length() < 1000) at.append(repair.branch()).append(' ');
+        Msg.warn(C6000DelaySlots.class, "C6000 Delay Slots> " + what + " in " + program.getName() + ": " + at);
     }
 
 
