@@ -110,9 +110,18 @@ final class C6000Recording {
 	}
 
 	private static boolean viewed(Object target) {
-		for (Class<?> type : VIEWS) if (type.isInstance(target)) return true;
-		return false;
+		return VIEWED.get(target.getClass());
 	}
+
+	// Whether objects of a class get a view: asked for every result of an interface type (every Address,
+	// too), so answered once per class rather than by testing each of VIEWS.
+	private static final ClassValue<Boolean> VIEWED = new ClassValue<>() {
+		@Override
+		protected Boolean computeValue(Class<?> type) {
+			for (Class<?> view : VIEWS) if (view.isAssignableFrom(type)) return true;
+			return false;
+		}
+	};
 
 	private static final Map<Class<?>, Class<?>[]> INTERFACES = new java.util.concurrent.ConcurrentHashMap<>();
 
