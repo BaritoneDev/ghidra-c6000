@@ -41,6 +41,12 @@ final class C6000Recording {
 	private final AddressSet reads = new AddressSet();
 	// Open captures (C6000ReadCache): the reads of each answer being computed, innermost first.
 	private final ArrayDeque<AddressSet> captures = new ArrayDeque<>();
+	// The last packet range noted, and the captures open then: a proof reads the same packets over and
+	// over, and adding a range already there still walks the address set's tree.
+	private ghidra.program.model.address.AddressSpace lastSpace;
+	private long lastLo = 1, lastHi = 0;
+	private int lastCaptures = -1;
+	private int captureChanges;
 	private final IdentityHashMap<Object, Object> views = new IdentityHashMap<>();
 	private final Program program;
 
@@ -69,6 +75,7 @@ final class C6000Recording {
 	AddressSet capture() {
 		AddressSet set = new AddressSet();
 		captures.push(set);
+		captureChanges++;
 		return set;
 	}
 
@@ -76,6 +83,7 @@ final class C6000Recording {
 	void release(AddressSet set) {
 		if (captures.peek() == set) captures.pop();
 		else captures.remove(set);
+		captureChanges++;
 	}
 
 	/** Record {@code set} as read: what a cached answer read when it was computed. */
@@ -128,6 +136,8 @@ final class C6000Recording {
 		long lo = from.getOffset() & ~31L, hi = to.getOffset() | 31L;
 		lo = Math.max(lo, space.getMinAddress().getOffset());
 		hi = Math.min(hi, space.getMaxAddress().getOffset());
+		if (space == lastSpace && lastCaptures == captureChanges && lo >= lastLo && hi <= lastHi) return;
+		lastSpace = space; lastLo = lo; lastHi = hi; lastCaptures = captureChanges;
 		Address min = from.getNewAddress(lo), max = from.getNewAddress(hi);
 		reads.add(min, max);
 		for (AddressSet open : captures) open.add(min, max);
