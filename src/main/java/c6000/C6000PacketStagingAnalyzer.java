@@ -109,7 +109,9 @@ public final class C6000PacketStagingAnalyzer extends AbstractAnalyzer {
 	static synchronized Instruction hardware(Instruction ins) {
 		// The analyses ask this for the same instruction objects many times between changes to the
 		// program; each answer costs a context read from the database and often a decode.
-		Program owner = ins.getProgram();
+		// A delay-window proof reads through its own recording view of the program (C6000Recording):
+		// compare the program behind it, or every proof would count as another program and clear this.
+		Program owner = C6000Recording.raw(ins.getProgram());
 		long stamp = owner.getModificationNumber();
 		if (hardwareOf.get() != owner || hardwareStamp != stamp || hardwareCache.size() > 200_000) {
 			hardwareCache.clear();
